@@ -429,43 +429,52 @@ bool EGLRenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
-    int renderIndex;
     int maxRenderers = SDL_GetNumRenderDrivers();
     SDL_assert(maxRenderers >= 0);
 
+    // NB: The render driver list is compile-time, so the presence of the
+    // opengles2 driver doesn't guarantee GLES2 works at runtime (e.g. Mesa
+    // built without GLES, as on LibreELEC Generic-Legacy, lists it but has
+    // no GLES2 EGL configs). Runtime failure is only visible when actually
+    // creating the renderer below.
+    int glesRenderIndex = -1;
+    int glRenderIndex = -1;
     SDL_RendererInfo renderInfo;
-    for (renderIndex = 0; renderIndex < maxRenderers; ++renderIndex) {
+    for (int renderIndex = 0; renderIndex < maxRenderers; ++renderIndex) {
         if (SDL_GetRenderDriverInfo(renderIndex, &renderInfo))
             continue;
         if (!strcmp(renderInfo.name, "opengles2")) {
             SDL_assert(renderInfo.flags & SDL_RENDERER_ACCELERATED);
-            break;
+            glesRenderIndex = renderIndex;
+        }
+        else if (!strcmp(renderInfo.name, "opengl")) {
+            SDL_assert(renderInfo.flags & SDL_RENDERER_ACCELERATED);
+            glRenderIndex = renderIndex;
         }
     }
-    if (renderIndex == maxRenderers) {
-        // No GLES2 render driver. Some EGL implementations (e.g. Mesa built
-        // without GLES, as on LibreELEC Generic-Legacy) only expose desktop
-        // OpenGL configs. The EGLImage interop below works with a desktop GL
-        // context too, so fall back to the desktop OpenGL render driver.
-        for (renderIndex = 0; renderIndex < maxRenderers; ++renderIndex) {
-            if (SDL_GetRenderDriverInfo(renderIndex, &renderInfo))
-                continue;
-            if (!strcmp(renderInfo.name, "opengl")) {
-                SDL_assert(renderInfo.flags & SDL_RENDERER_ACCELERATED);
-                m_IsDesktopGL = true;
-                EGL_LOG(Info, "No GLES2 support - falling back to desktop OpenGL");
-                break;
-            }
-        }
-    }
-    if (renderIndex == maxRenderers) {
+    if (glesRenderIndex < 0 && glRenderIndex < 0) {
         EGL_LOG(Error, "Could not find a suitable SDL_Renderer");
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         return false;
     }
 
     // This will load OpenGL ES and convert our window to SDL_WINDOW_OPENGL if necessary
-    SDL_Renderer* dummyRenderer = SDL_CreateRenderer(m_Window, renderIndex, SDL_RENDERER_ACCELERATED);
+    SDL_Renderer* dummyRenderer = nullptr;
+    if (glesRenderIndex >= 0) {
+        dummyRenderer = SDL_CreateRenderer(m_Window, glesRenderIndex, SDL_RENDERER_ACCELERATED);
+        if (!dummyRenderer) {
+            EGL_LOG(Info, "GLES2 renderer unavailable: %s", SDL_GetError());
+        }
+    }
+    if (!dummyRenderer && glRenderIndex >= 0) {
+        // The EGLImage interop below works with a desktop GL context too,
+        // so fall back to the desktop OpenGL render driver.
+        dummyRenderer = SDL_CreateRenderer(m_Window, glRenderIndex, SDL_RENDERER_ACCELERATED);
+        if (dummyRenderer) {
+            m_IsDesktopGL = true;
+            EGL_LOG(Info, "No GLES2 support - falling back to desktop OpenGL");
+        }
+    }
     if (dummyRenderer) {
         SDL_DestroyRenderer(dummyRenderer);
         dummyRenderer = nullptr;
