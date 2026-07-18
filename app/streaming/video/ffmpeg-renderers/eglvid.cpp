@@ -75,7 +75,8 @@ EGLRenderer::EGLRenderer(IFFmpegRenderer *backendRenderer)
         m_eglClientWaitSync(nullptr),
         m_GlesMajorVersion(0),
         m_GlesMinorVersion(0),
-        m_HasExtUnpackSubimage(false)
+        m_HasExtUnpackSubimage(false),
+        m_IsDesktopGL(false)
 {
     SDL_assert(backendRenderer);
     SDL_assert(backendRenderer->canExportEGL());
@@ -275,6 +276,12 @@ int EGLRenderer::loadAndBuildShader(int shaderType,
     }
 
     auto sourceData = Path::readDataFile(file);
+    if (m_IsDesktopGL) {
+        // Translate our GLSL ES 1.00 shaders to desktop GLSL 1.10
+        sourceData.replace("#extension GL_OES_EGL_image_external : require", "");
+        sourceData.replace("precision mediump float;", "");
+        sourceData.replace("samplerExternalOES", "sampler2D");
+    }
     GLint len = sourceData.size();
     const char *buf = sourceData.data();
 
@@ -436,6 +443,22 @@ bool EGLRenderer::initialize(PDECODER_PARAMETERS params)
         }
     }
     if (renderIndex == maxRenderers) {
+        // No GLES2 render driver. Some EGL implementations (e.g. Mesa built
+        // without GLES, as on LibreELEC Generic-Legacy) only expose desktop
+        // OpenGL configs. The EGLImage interop below works with a desktop GL
+        // context too, so fall back to the desktop OpenGL render driver.
+        for (renderIndex = 0; renderIndex < maxRenderers; ++renderIndex) {
+            if (SDL_GetRenderDriverInfo(renderIndex, &renderInfo))
+                continue;
+            if (!strcmp(renderInfo.name, "opengl")) {
+                SDL_assert(renderInfo.flags & SDL_RENDERER_ACCELERATED);
+                m_IsDesktopGL = true;
+                EGL_LOG(Info, "No GLES2 support - falling back to desktop OpenGL");
+                break;
+            }
+        }
+    }
+    if (renderIndex == maxRenderers) {
         EGL_LOG(Error, "Could not find a suitable SDL_Renderer");
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         return false;
@@ -521,6 +544,13 @@ bool EGLRenderer::initialize(PDECODER_PARAMETERS params)
     else if (!SDL_GL_ExtensionSupported("GL_OES_EGL_image")) {
         EGL_LOG(Error, "GL_OES_EGL_image unsupported");
         return false;
+    }
+
+    if (m_IsDesktopGL) {
+        // Desktop GL has no samplerExternalOES, which composed-layer export
+        // requires for YUV formats. Force the separate per-plane export path
+        // before the backend decides which export type to use.
+        qputenv("VAAPI_EGL_SEPARATE_LAYERS", "1");
     }
 
     if (!m_Backend->initializeEGL(m_EGLDisplay, eglExtensions))
@@ -624,13 +654,16 @@ bool EGLRenderer::initialize(PDECODER_PARAMETERS params)
 
 bool EGLRenderer::setupVideoRenderingState() {
     // Setup the video plane textures
+    // Desktop GL contexts lack GL_TEXTURE_EXTERNAL_OES, but Mesa allows
+    // binding EGLImages to plain GL_TEXTURE_2D textures there.
+    const GLenum texTarget = m_IsDesktopGL ? GL_TEXTURE_2D : GL_TEXTURE_EXTERNAL_OES;
     glGenTextures(EGL_MAX_PLANES, m_Textures);
     for (size_t i = 0; i < EGL_MAX_PLANES; ++i) {
-        glBindTexture(GL_TEXTURE_EXTERNAL_OES, m_Textures[i]);
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(texTarget, m_Textures[i]);
+        glTexParameteri(texTarget, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(texTarget, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(texTarget, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(texTarget, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
 
     // The viewport should have the aspect ratio of the video stream
@@ -789,10 +822,11 @@ void EGLRenderer::renderFrame(AVFrame* frame)
     ssize_t plane_count = m_Backend->exportEGLImages(frame, m_EGLDisplay, imgs);
     if (plane_count < 0)
         return;
+    const GLenum texTarget = m_IsDesktopGL ? GL_TEXTURE_2D : GL_TEXTURE_EXTERNAL_OES;
     for (ssize_t i = 0; i < plane_count; ++i) {
         glActiveTexture(GL_TEXTURE0 + i);
-        glBindTexture(GL_TEXTURE_EXTERNAL_OES, m_Textures[i]);
-        m_glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, imgs[i]);
+        glBindTexture(texTarget, m_Textures[i]);
+        m_glEGLImageTargetTexture2DOES(texTarget, imgs[i]);
     }
 
     // We already called glClear() after last frame's SDL_GL_SwapWindow()
