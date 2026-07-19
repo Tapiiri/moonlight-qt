@@ -2070,7 +2070,15 @@ AVPixelFormat DrmRenderer::getEGLImagePixelFormat() {
 }
 
 bool DrmRenderer::initializeEGL(EGLDisplay display,
-                                const EGLExtensions &ext) {
+                                const EGLExtensions &ext,
+                                bool requireSeparateLayers) {
+    // We only export composed layers as a single opaque EGLImage
+    if (requireSeparateLayers) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "DRM backend only supports composed layers");
+        return false;
+    }
+
     return m_EglImageFactory.initializeEGL(display, ext);
 }
 

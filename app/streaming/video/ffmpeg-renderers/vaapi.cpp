@@ -1077,7 +1077,8 @@ AVPixelFormat VAAPIRenderer::getEGLImagePixelFormat() {
 
 bool
 VAAPIRenderer::initializeEGL(EGLDisplay dpy,
-                             const EGLExtensions &ext) {
+                             const EGLExtensions &ext,
+                             bool requireSeparateLayers) {
     VADRMPRIMESurfaceDescriptor descriptor;
 
     if (!m_EglImageFactory.initializeEGL(dpy, ext)) {
@@ -1085,7 +1086,12 @@ VAAPIRenderer::initializeEGL(EGLDisplay dpy,
     }
 
     // Prefer exporting composed images absent a user override or lack of support for exporting or importing
-    if (qgetenv("VAAPI_EGL_SEPARATE_LAYERS") == "1") {
+    if (requireSeparateLayers) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Exporting separate layers due to lack of external image support in the renderer");
+        m_EglExportType = EglExportType::Separate;
+    }
+    else if (qgetenv("VAAPI_EGL_SEPARATE_LAYERS") == "1") {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Exporting separate layers due to environment variable override");
         m_EglExportType = EglExportType::Separate;

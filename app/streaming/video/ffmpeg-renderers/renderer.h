@@ -503,7 +503,8 @@ public:
     }
 
     virtual bool initializeEGL(EGLDisplay,
-                               const EGLExtensions &) {
+                               const EGLExtensions &,
+                               bool /* requireSeparateLayers */) {
         return false;
     }
 
